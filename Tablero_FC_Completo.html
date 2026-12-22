@@ -275,6 +275,7 @@ function prepararFiltros(){
   $('fHasta').value = hastaDef || mr[mr.length-1] || DB.todosMeses[DB.todosMeses.length-1];
   const fc = DB.versiones.filter(v=>v.tipo==='FCST'), pp = DB.versiones.filter(v=>v.tipo==='PPTO');
   $('fModo').innerHTML =
+    `<optgroup label="Recomendado"><option value="vig" selected>Forecast vigente (último publicado · PPTO si no hay)</option></optgroup>` +
     `<optgroup label="Forecast móvil"><option value="lag0">Forecast hecho al inicio de cada mes</option>
       <option value="lag1">Forecast hecho 1 mes antes</option><option value="lag2">Forecast hecho 2 meses antes</option><option value="lag3">Forecast hecho 3 meses antes</option></optgroup>` +
     `<optgroup label="Presupuesto anual"><option value="ppto">Presupuesto del año (PPTO)</option></optgroup>` +
@@ -286,14 +287,23 @@ function versionPlan(mes, modo){
   if (modo.startsWith('lag')){ const k=+modo.slice(3); const v='FCST-'+mesAdd(mes,-k); if (DB.ver[v] && DB.ver[v][mes]) return v;
     if (k===0 && !DB.real[mes]) return versionVigente(mes);   // meses sin real: la proyección más reciente que los incluya
     return null; }
+  if (modo==='vig') return versionVigenteAl(mes);
   if (modo==='ppto'){ const v='PPTO-'+mes.slice(0,4); return DB.ver[v] && DB.ver[v][mes] ? v : null; }
   if (modo.startsWith('ver:')){ const v=modo.slice(4); return DB.ver[v] && DB.ver[v][mes] ? v : null; }
   return null;
 }
 /** Versión de forecast más reciente que incluye el mes (para meses que aún no tienen real). */
+/** Forecast vigente para un mes: el último FCST publicado con corte <= mes que lo incluye (meses con real),
+ *  o el más reciente que lo incluya (meses sin real). Si ningún FCST cubre el mes, el PPTO del año. */
+function versionVigenteAl(mes){
+  const fc = DB.versiones.filter(v=>v.tipo==='FCST' && DB.ver[v.version] && DB.ver[v.version][mes]).map(v=>v.version).sort();
+  const conCorte = DB.real[mes] ? fc.filter(v=>v.slice(5)<=mes) : fc;
+  if (conCorte.length) return conCorte[conCorte.length-1];
+  const pp='PPTO-'+mes.slice(0,4); return DB.ver[pp] && DB.ver[pp][mes] ? pp : null;
+}
 function versionVigente(mes){ const vs = DB.versiones.filter(v=>v.tipo==='FCST' && DB.ver[v.version] && DB.ver[v.version][mes]).map(v=>v.version).sort(); return vs.length ? vs[vs.length-1] : null; }
 function nombreModo(modo){
-  return {lag0:'forecast del inicio de mes', lag1:'forecast de 1 mes antes', lag2:'forecast de 2 meses antes', lag3:'forecast de 3 meses antes', ppto:'presupuesto anual'}[modo] || modo.slice(4);
+  return {vig:'forecast vigente', lag0:'forecast del inicio de mes', lag1:'forecast de 1 mes antes', lag2:'forecast de 2 meses antes', lag3:'forecast de 3 meses antes', ppto:'presupuesto anual'}[modo] || modo.slice(4);
 }
 function grupoDe(c){ return (c.flujo==='Entrada'?'Entradas':'Salidas')+' de '+String(c.seccion).toLowerCase(); }
 function claveDe(rubro, nivel){ const c=DB.catIdx[rubro]; return nivel==='grupo' ? grupoDe(c) : rubro; }
@@ -437,18 +447,28 @@ function vTabla(f){
   const filas = filasTabla(f, comp);
   const cols = ['r','p','d','pp','dpp'].filter(x=>colsTabla[x] && (pptoDisp || (x!=='pp'&&x!=='dpp')));
   const nomCol = {r:'Real',p:'Plan',d:'Real−Plan',pp:'Ppto',dpp:'Real−Ppto'};
-  let h1 = `<tr><th rowspan="2">Concepto</th>${comp.map(c=>`<th colspan="${cols.length}" class="sep" style="text-align:center">${mesTxt(c.mes)}${c.version?'<br><span style="font-weight:400;font-size:9.5px;opacity:.8">'+esc(c.version)+(/tarde/.test(DB.versiones.find(v=>v.version===c.version)?.origen||'')?' · tarde':'')+'</span>':''}</th>`).join('')}<th colspan="5" class="sep" style="text-align:center">TOTAL meses comparables (${conPlan.length})</th></tr>`;
-  let h2 = `<tr>${comp.map(()=>cols.map((x,i)=>`<th class="${i===0?'sep':''}">${nomCol[x]}</th>`).join('')).join('')}<th class="sep">Real</th><th>Plan</th><th>Real−Plan</th><th>Var %</th><th>Asertividad</th></tr>`;
+  const conPP = !!compP && compP.some(c=>c.plan);                       // hay PPTO para comparar en el acumulado
+  const mesesConReal = comp.filter(c=>c.hayReal).map(c=>c.mes);
+  const acTxt = mesesConReal.length ? `${mesTxt(mesesConReal[0])} → ${mesTxt(mesesConReal[mesesConReal.length-1])} (último mes con real) · ${conPlan.length} mes(es) con plan` : 'sin meses con real en el rango';
+  const nAC = 5 + (conPP?3:0), nPer = 2 + (conPP?2:0);
+  let h1 = `<tr><th rowspan="2">Concepto</th>${comp.map(c=>`<th colspan="${cols.length}" class="sep" style="text-align:center">${mesTxt(c.mes)}${c.version?'<br><span style="font-weight:400;font-size:9.5px;opacity:.8">'+esc(c.version)+(/^FCST-/.test(c.version)&&c.version.slice(5)<c.mes?' · vigente':'')+(/tarde/.test(DB.versiones.find(v=>v.version===c.version)?.origen||'')?' · tarde':'')+'</span>':''}</th>`).join('')}<th colspan="${nAC}" class="sep" style="text-align:center">ACUMULADO A LA FECHA<br><span style="font-weight:400;font-size:9.5px;opacity:.8">${acTxt}</span></th><th colspan="${nPer}" class="sep" style="text-align:center">TOTAL DEL PERIODO<br><span style="font-weight:400;font-size:9.5px;opacity:.8">${mesTxt(f.desde)} → ${mesTxt(f.hasta)} · real a la fecha + plan del resto</span></th></tr>`;
+  let h2 = `<tr>${comp.map(()=>cols.map((x,i)=>`<th class="${i===0?'sep':''}">${nomCol[x]}</th>`).join('')).join('')}<th class="sep">Real</th><th>Plan</th><th>Real−Plan</th><th>Var %</th><th>Asertividad</th>${conPP?'<th>Ppto</th><th>Real−Ppto</th><th>Var %</th>':''}<th class="sep">Plan periodo</th><th>Cierre estimado</th>${conPP?'<th>Ppto periodo</th><th>Cierre−Ppto</th>':''}</tr>`;
   const celda = (v, cls, sem) => { if (v==null) return `<td class="n ${cls}">—</td>`; const neg = v <= -5e5; return `<td class="n ${cls} ${neg?'neg':''} ${sem?'sem-'+sem:''}">${sem?`<span class="sd ${sem}"></span>`:''}${fmt(v)}</td>`; };
   const body = filas.map(fl=>{
-    if (fl.tipo==='sec') return `<tr class="sec"><td>${esc(fl.label)}</td>${comp.map(()=>cols.map(()=>'<td></td>').join('')).join('')}<td colspan="5"></td></tr>`;
-    let tr=0,tp=0,sAbs=0,sR=0;
+    if (fl.tipo==='sec') return `<tr class="sec"><td>${esc(fl.label)}</td>${comp.map(()=>cols.map(()=>'<td></td>').join('')).join('')}<td colspan="${nAC+nPer}"></td></tr>`;
+    let tr=0,tp=0,sAbs=0,sR=0, aR=0,aPP=0,nPP=0, perP=0,hayPerP=false, cierre=0, perPP=0,hayPerPP=false;
     const celdas = comp.map((c,ic)=>{
       const r=fl.get(c,'r'), p=c.plan||fl.tipo==='sal'?fl.get(c,'p'):null;
       const cP = compP && compP[ic]; const pp = cP && cP.plan ? fl.get(cP,'p') : null;
       const comparable = c.hayReal && c.plan && r!=null && p!=null && fl.tipo!=='sal';
       const relevante = r!=null && p!=null && (Math.abs(r)>=5e5 || Math.abs(p)>=5e5);
       if (comparable){ tr+=r; tp+=p; sAbs+=Math.abs(r-p); sR+=Math.abs(r); }
+      if (fl.tipo!=='sal'){
+        if (c.hayReal && r!=null && pp!=null){ aR+=r; aPP+=pp; nPP++; }               // acumulado vs PPTO: solo meses con real
+        if (c.plan && p!=null){ perP+=p; hayPerP=true; }                             // plan de todo el periodo
+        cierre += c.hayReal ? (r||0) : (p||0);                                        // real a la fecha + plan del resto
+        if (pp!=null){ perPP+=pp; hayPerPP=true; }
+      }
       const sem = comparable && relevante ? semaforo(r,p,f.mat) : '';
       const semP = (c.hayReal && pp!=null && r!=null && fl.tipo!=='sal' && (Math.abs(r)>=5e5||Math.abs(pp)>=5e5)) ? semaforo(r,pp,f.mat) : '';
       const dondeSem = cols.includes('d') ? 'd' : 'r';
@@ -458,8 +478,11 @@ function vTabla(f){
         return celda(v, i===0?'sep':'', s2);
       }).join('');
     }).join('');
-    const tot = fl.tipo==='sal' ? '<td class="sep" colspan="5"></td>' :
-      td(conPlan.length?tr:'—','sep')+td(conPlan.length?tp:'—')+celda(conPlan.length?tr-tp:null,'',conPlan.length?semaforo(tr,tp,f.mat):'')+`<td class="n">${conPlan.length&&tp?fmtPct((tr-tp)/Math.abs(tp)):'—'}</td><td class="n">${fl.tipo==='rub'||fl.tipo==='sub'?chipAsert(sR?Math.max(0,1-sAbs/sR):null):''}</td>`;
+    const tot = fl.tipo==='sal' ? `<td class="sep" colspan="${nAC}"></td><td class="sep" colspan="${nPer}"></td>` :
+      td(conPlan.length?tr:'—','sep')+td(conPlan.length?tp:'—')+celda(conPlan.length?tr-tp:null,'',conPlan.length?semaforo(tr,tp,f.mat):'')+`<td class="n">${conPlan.length&&tp?fmtPct((tr-tp)/Math.abs(tp)):'—'}</td><td class="n">${fl.tipo==='rub'||fl.tipo==='sub'?chipAsert(sR?Math.max(0,1-sAbs/sR):null):''}</td>`
+      + (conPP ? td(nPP?aPP:'—')+celda(nPP?aR-aPP:null,'',nPP?semaforo(aR,aPP,f.mat):'')+`<td class="n">${nPP&&aPP?fmtPct((aR-aPP)/Math.abs(aPP)):'—'}</td>` : '')
+      + td(hayPerP?perP:'—','sep') + td(cierre)
+      + (conPP ? td(hayPerPP?perPP:'—') + celda(hayPerPP?cierre-perPP:null,'',hayPerPP?semaforo(cierre,perPP,f.mat):'') : '');
     return `<tr class="${fl.tipo==='rub'?'':fl.tipo}"><td class="${fl.tipo==='rub'?'ind':''}">${esc(fl.label)}</td>${celdas}${tot}</tr>`;
   }).join('');
   const avisoPpto = !hayPpto() ? `<div class="aviso">No hay presupuesto anual cargado, por eso no aparece la comparación contra el flujo anual inicial. Se carga una vez (menú 4 del Sheet, versión PPTO-aaaa) con el Excel del flujo anual que quedó en diciembre.</div>` : '';
@@ -626,13 +649,14 @@ function calcCaja(f, verSel){
   const ultReal = DB.mesesReal[DB.mesesReal.length-1];
   const pasados = DB.mesesReal.slice();
   const fcst = DB.versiones.filter(v=>v.tipo==='FCST');
-  const verDe = m => verSel ? (DB.ver[verSel] && DB.ver[verSel][m] ? verSel : null) : versionVigente(m);
-  const futuros = [...new Set((verSel ? fcst.filter(v=>v.version===verSel) : fcst).flatMap(v=>v.meses))].filter(m=>!ultReal || m>ultReal).sort().filter(m=>verDe(m));
+  const verDe = m => verSel ? (DB.ver[verSel] && DB.ver[verSel][m] ? verSel : null) : versionVigenteAl(m);
+  const proyVers = DB.versiones.filter(v=>v.tipo==='FCST'||v.tipo==='PPTO');
+  const futuros = [...new Set((verSel ? proyVers.filter(v=>v.version===verSel) : proyVers).flatMap(v=>v.meses))].filter(m=>!ultReal || m>ultReal).sort().filter(m=>verDe(m));
   const meses = [...pasados, ...futuros];
   const sDe = (v,m,k) => ((DB.verSaldo[v]||{})[m]||{})[k];
   const minGlobal = fcst.map(v=>Object.values(DB.verSaldo[v.version]||{}).map(o=>o['Nivel mínimo de caja']).find(x=>x!=null)).filter(x=>x!=null).slice(-1)[0] ?? null;
   const filasM = meses.map(m=>{
-    if (pasados.includes(m)){ const v0='FCST-'+m; const r=saldoRealDe(m), p=sDe(v0,m,'Saldo final') ?? null;
+    if (pasados.includes(m)){ const v0=(DB.ver['FCST-'+m]&&DB.ver['FCST-'+m][m]) ? 'FCST-'+m : versionVigenteAl(m); const r=saldoRealDe(m), p=sDe(v0,m,'Saldo final') ?? null;
       return {m, tipo:'real', ver:DB.ver[v0]?v0:null, r, p, d:(r!=null&&p!=null)?r-p:null, sem:(r!=null&&p!=null)?semaforo(r,p,f.mat):'', min:sDe(v0,m,'Nivel mínimo de caja') ?? minGlobal}; }
     const v=verDe(m), p=sDe(v,m,'Saldo final') ?? null, min=sDe(v,m,'Nivel mínimo de caja') ?? minGlobal;
     const sem = p==null||min==null ? '' : p < min - 1e6 ? 'rojo' : p < min*1.15 ? 'ambar' : 'verde';   // 1 M de tolerancia: proyectar justo en el mínimo es ajustado, no bajo
@@ -660,13 +684,13 @@ function dibujarCaja(id, cc){
 const leyendaCaja = cc => `Hasta ${cc.ultReal?mesTxt(cc.ultReal):'—'}: línea negra = saldo real (bancos); el punto lleva el semáforo de cumplimiento contra el saldo que proyectó el forecast de inicio de ese mes (azul punteado): <span class="sd verde"></span>igual o mejor · <span class="sd ambar"></span>hasta 10% abajo · <span class="sd rojo"></span>más abajo. Después: proyección, con el punto en semáforo contra el nivel mínimo (<span class="sd rojo"></span>debajo · <span class="sd ambar"></span>hasta 15% encima · <span class="sd verde"></span>holgado). Barras naranjas = financiación nueva prevista.`;
 function vCaja(f){
   if (!DB.mesesReal.length && !DB.versiones.some(v=>v.tipo==='FCST')){ $('v-caja').innerHTML='<div class="aviso">Aún no hay forecast publicado.</div>'; return; }
-  const multi = DB.versiones.filter(v=>v.tipo==='FCST' && v.meses.length>1);
+  const multi = DB.versiones.filter(v=>(v.tipo==='FCST'||v.tipo==='PPTO') && v.meses.length>1);
   if (verCaja && !multi.some(x=>x.version===verCaja)) verCaja='';
   const cc = calcCaja(f, verCaja), filasM = cc.filasM, futuros = cc.futuros;
   const nC = filasM.filter(x=>x.tipo==='real'&&x.sem); const cuenta = k => nC.filter(x=>x.sem===k).length;
   const chipF = x => { if(!x.sem) return '<span class="chip neu">—</span>'; if(x.tipo==='real'){ const c=CHIP_CUMPL[x.sem]; return `<span class="chip ${c[0]}">${c[1]}</span>`; }
     return `<span class="chip ${x.sem==='verde'?'ok':x.sem==='ambar'?'warn':'bad'}">${x.sem==='verde'?'Holgado':x.sem==='ambar'?'Ajustado':'Bajo mínimo'}</span>`; };
-  const verTabla = verCaja || (multi.length ? multi[multi.length-1].version : null);
+  const verTabla = verCaja || (filasM.filter(x=>x.tipo==='proy'&&x.ver).slice(-1)[0]||{}).ver || (multi.length ? multi[multi.length-1].version : null);
   const v = verTabla ? DB.versiones.find(x=>x.version===verTabla) : null, sal = verTabla ? (DB.verSaldo[verTabla]||{}) : {};
   const ms = v ? v.meses : [];
   const fv = {desde:ms[0],hasta:ms[ms.length-1],modo:'ver:'+verTabla,nivel:f.nivel};
@@ -682,7 +706,7 @@ function vCaja(f){
     </div>
     <div class="card"><div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap">
       <div><h3>Saldo de caja: real vs proyectado, y proyección de los próximos meses</h3><p class="nota" style="max-width:1100px">${leyendaCaja(cc)}</p></div>
-      <label style="font-size:9.5px;font-weight:700;color:var(--ink-soft);text-transform:uppercase;display:flex;flex-direction:column;gap:3px">Proyección a mostrar<select id="selVer" style="font-family:var(--sans);font-size:12.5px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;font-weight:600;color:var(--navy)"><option value="" ${!verCaja?'selected':''}>La más reciente de cada mes</option>${multi.map(x=>`<option ${x.version===verCaja?'selected':''}>${esc(x.version)}</option>`).join('')}</select></label>
+      <label style="font-size:9.5px;font-weight:700;color:var(--ink-soft);text-transform:uppercase;display:flex;flex-direction:column;gap:3px">Proyección a mostrar<select id="selVer" style="font-family:var(--sans);font-size:12.5px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;font-weight:600;color:var(--navy)"><option value="" ${!verCaja?'selected':''}>La más reciente de cada mes (PPTO donde no hay forecast)</option>${multi.map(x=>`<option ${x.version===verCaja?'selected':''}>${esc(x.version)}</option>`).join('')}</select></label>
     </div>
       <div class="chartbox" style="height:420px"><canvas id="cCaja"></canvas></div>
       <div class="tabla-wrap" style="margin-top:12px;max-height:none"><table class="t"><thead><tr><th>Mes</th>${filasM.map(x=>`<th class="${sepC(x.m)}">${mesTxt(x.m)}${x.ver?'<br><span style="font-weight:400;font-size:9px;opacity:.8">'+esc(x.ver)+'</span>':''}</th>`).join('')}</tr></thead><tbody>
@@ -734,17 +758,21 @@ async function exportar(){
     const comp = comparar(f), filas = filasTabla(f, comp);
     let ws = wb.addWorksheet('Tabla FC', {views:[{state:'frozen',xSplit:1,ySplit:3}]});
     ws.addRow(['Flujo de caja — real vs plan']).font={bold:true,size:14}; ws.addRow([info]).font={italic:true,size:9};
-    head(ws, ['Concepto', ...comp.flatMap(c=>[mesTxt(c.mes)+' Real', mesTxt(c.mes)+' Plan', mesTxt(c.mes)+' Real−Plan'])]);
+    head(ws, ['Concepto', ...comp.flatMap(c=>[mesTxt(c.mes)+' Real', mesTxt(c.mes)+' Plan', mesTxt(c.mes)+' Real−Plan']), 'AC Real (a la fecha)', 'AC Plan', 'AC Real−Plan', 'Plan periodo', 'Cierre estimado (real + plan resto)']);
     filas.forEach(fl=>{
       if (fl.tipo==='sec'){ const r=ws.addRow([fl.label]); r.font={bold:true}; r.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFE8EEF5'}}; return; }
       const vals = comp.flatMap(c=>{ const r=fl.get(c,'r'), p=c.plan||fl.tipo==='sal'?fl.get(c,'p'):null; return [r==null?null:M(r), p==null?null:M(p), r!=null&&p!=null?M(r-p):null]; });
-      const r = ws.addRow([fl.tipo==='rub'?'   '+fl.label:fl.label, ...vals]);
+      let aR=0,aP=0,nA=0,perP=0,cie=0;
+      if (fl.tipo!=='sal') comp.forEach(c=>{ const r=fl.get(c,'r'), p=c.plan?fl.get(c,'p'):null;
+        if (c.hayReal && r!=null && p!=null){ aR+=r; aP+=p; nA++; } if (p!=null) perP+=p; cie += c.hayReal ? (r||0) : (p||0); });
+      const totX = fl.tipo==='sal' ? [] : [nA?M(aR):null, nA?M(aP):null, nA?M(aR-aP):null, M(perP), M(cie)];
+      const r = ws.addRow([fl.tipo==='rub'?'   '+fl.label:fl.label, ...vals, ...totX]);
       if (fl.tipo!=='rub') r.font={bold:true};
       if (fl.tipo==='tot') r.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFDDE4EC'}};
       if (fl.tipo!=='sal') comp.forEach((c,i)=>{ const rr=fl.get(c,'r'), pp=c.plan?fl.get(c,'p'):null; if(!c.hayReal||rr==null||pp==null) return;
         const sm=semaforo(rr,pp,f.mat); if(sm) r.getCell(2+i*3+2).fill={type:'pattern',pattern:'solid',fgColor:{argb:{verde:'FFE6F4EA',ambar:'FFFEF7E0',rojo:'FFFCE8E6'}[sm]}}; });
     });
-    ws.getColumn(1).width=42; for(let i=2;i<=1+comp.length*3;i++){ ws.getColumn(i).width=13; ws.getColumn(i).numFmt='#,##0;[Red]-#,##0'; }
+    ws.getColumn(1).width=42; for(let i=2;i<=1+comp.length*3+5;i++){ ws.getColumn(i).width=13; ws.getColumn(i).numFmt='#,##0;[Red]-#,##0'; }
     // Cascada
     const dc = datosCascada(f), dr = datosComposicion(f,'real'); ws = wb.addWorksheet('Cascada');
     ws.addRow(['Flujo real: saldo inicial → saldo final']).font={bold:true,size:13}; ws.addRow([info]).font={italic:true,size:9};
